@@ -19,7 +19,6 @@ use std::fs::File;
 use std::io::Read;
 use std::{env, mem};
 
-use crate::components::fps::FrameHistory;
 use parking_lot_mpsc::{Receiver, SyncSender};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -161,7 +160,6 @@ fn main() {
 }
 
 struct MyApp<'array> {
-    frame_history: FrameHistory,
     table: Option<ArrayTable<'array>>,
     open: BTreeSet<String>,
     about_panel: AboutPanel,
@@ -174,7 +172,6 @@ struct MyApp<'array> {
     selected_pointer: Option<String>,
     min_depth: u8,
     unsaved_changes: bool,
-    show_fps: bool,
     web_loaded_json: Option<Vec<u8>>,
     async_events_channel: (SyncSender<AsyncEvent>, Receiver<AsyncEvent>),
     failed_to_load_sample_json: Option<String>,
@@ -188,6 +185,9 @@ struct MyApp<'array> {
     // Ask which format to use before opening a file selected or dropped in the main window
     ask_file_format: bool,
     suggested_file_format: Option<FileFormat>,
+    // Last title sent: sending a viewport command requests a repaint, so it is sent only on change
+    #[cfg(not(target_arch = "wasm32"))]
+    window_title: String,
 }
 
 enum AsyncEvent {
@@ -210,7 +210,6 @@ impl MyApp<'_> {
         let (sender, receiver) = parking_lot_mpsc::sync_channel::<AsyncEvent>(1);
         // let path = Path::new(args[1].as_str());
         Self {
-            frame_history: FrameHistory::default(),
             table: None,
             open: Default::default(),
             about_panel: Default::default(),
@@ -223,7 +222,6 @@ impl MyApp<'_> {
             selected_pointer: None,
             min_depth: 0,
             unsaved_changes: false,
-            show_fps: true,
             web_loaded_json: None,
             async_events_channel: (sender, receiver),
             failed_to_load_sample_json: None,
@@ -233,6 +231,8 @@ impl MyApp<'_> {
             read_only: false,
             ask_file_format: false,
             suggested_file_format: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            window_title: String::new(),
         }
     }
     pub fn windows(&mut self, ctx: &Context) {
@@ -668,7 +668,7 @@ fn set_open(open: &mut BTreeSet<String>, key: &'static str, is_open: bool) {
 }
 
 impl eframe::App for MyApp<'_> {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // ctx.set_theme(Theme::Light);
         ctx.global_style_mut(|style| {
@@ -711,17 +711,13 @@ impl eframe::App for MyApp<'_> {
                 title.push_str(" (read only)");
             }
 
-            #[cfg(not(feature = "dist"))]
-            if self.show_fps {
-                self.frame_history
-                    .on_new_frame(ctx.input(|i| i.time), frame.info().cpu_usage);
-                title = format!("{} - {:.2}", title, self.frame_history.fps())
+            if title != self.window_title {
+                self.window_title = title.clone();
+                ctx.send_viewport_cmd_to(
+                    ctx.parent_viewport_id(),
+                    egui::ViewportCommand::Title(title),
+                );
             }
-
-            ctx.send_viewport_cmd_to(
-                ctx.parent_viewport_id(),
-                egui::ViewportCommand::Title(title),
-            );
         }
         self.windows(&ctx);
         egui::Panel::top("top").show(ui, |ui| {

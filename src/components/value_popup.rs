@@ -31,7 +31,8 @@ pub fn value_popup(ui: &Ui, cell: &Response, cell_id: usize, value: &str, is_jso
     let id = Id::new("cell_value_popup");
     let pass = ctx.cumulative_pass_nr();
     let pointer = ctx.input(|i| i.pointer.hover_pos());
-    let mut state = match ctx.data(|d| d.get_temp::<PopupState>(id)) {
+    // Popup opened on this pass, for a new cell: area and scroll areas are shared by all cells, their state is reset
+    let (mut state, opened) = match ctx.data(|d| d.get_temp::<PopupState>(id)) {
         Some(state) if state.cell_id == cell_id => {
             let hovered = pointer
                 .is_some_and(|pos| cell.rect.contains(pos) || state.rect.expand(4.0).contains(pos));
@@ -39,7 +40,7 @@ pub fn value_popup(ui: &Ui, cell: &Response, cell_id: usize, value: &str, is_jso
                 ctx.data_mut(|d| d.remove::<PopupState>(id));
                 return;
             }
-            state
+            (state, false)
         }
         _ => {
             if !cell.hovered() {
@@ -55,20 +56,24 @@ pub fn value_popup(ui: &Ui, cell: &Response, cell_id: usize, value: &str, is_jso
                 ctx.request_repaint_after_secs(delay - still_since);
                 return;
             }
-            PopupState {
-                cell_id,
-                value: Arc::new(FormattedValue::new(value, is_json)),
-                last_pass: pass,
-                rect: Rect::NOTHING,
-            }
+            (
+                PopupState {
+                    cell_id,
+                    value: Arc::new(FormattedValue::new(value, is_json)),
+                    last_pass: pass,
+                    rect: Rect::NOTHING,
+                },
+                true,
+            )
         }
     };
 
     // At least as wide as the column, at most the window to fit the content
     let screen = ctx.content_rect().shrink(8.0);
-    // Area content can't outgrow the size remembered from its first (sizing) pass:
-    // an area per cell, sized on the window, so each one fits its own content
-    let area = Area::new(id.with(cell_id))
+    // Area content can't outgrow the size remembered from its sizing pass:
+    // a sizing pass, sized on the window, when opened for a cell so the area fits its content
+    let area = Area::new(id)
+        .sizing_pass(opened)
         .default_size(screen.size())
         .order(Order::Tooltip)
         .constrain(true)
@@ -84,7 +89,7 @@ pub fn value_popup(ui: &Ui, cell: &Response, cell_id: usize, value: &str, is_jso
                 }
                 ui.separator();
                 let max_size = screen.size() - margin - vec2(0.0, ui.min_rect().height());
-                state.value.ui(ui, max_size);
+                state.value.ui(ui, max_size, opened);
             });
         });
     state.rect = area.response.rect;
@@ -123,15 +128,18 @@ impl FormattedValue {
         }
     }
 
-    fn ui(&self, ui: &mut Ui, max_size: Vec2) {
+    /// `scroll_to_top`: scroll offset kept from the value previously shown is reset
+    fn ui(&self, ui: &mut Ui, max_size: Vec2, scroll_to_top: bool) {
         ui.style_mut().interaction.selectable_labels = true;
         if !self.is_json {
             ui.set_max_width(max_size.x);
-            ScrollArea::vertical()
-                .max_height(max_size.y)
-                .show(ui, |ui| {
-                    ui.label(&self.text);
-                });
+            let mut scroll_area = ScrollArea::vertical().max_height(max_size.y);
+            if scroll_to_top {
+                scroll_area = scroll_area.scroll_offset(Vec2::ZERO);
+            }
+            scroll_area.show(ui, |ui| {
+                ui.label(&self.text);
+            });
             return;
         }
         let font_id = TextStyle::Monospace.resolve(ui.style());
@@ -139,16 +147,19 @@ impl FormattedValue {
             ui.fonts_mut(|f| (f.row_height(&font_id), f.glyph_width(&font_id, ' ')));
         // Content width from the longest line, as only visible lines are laid out
         let width = char_width * self.max_line_chars as f32;
-        ScrollArea::both()
+        let mut scroll_area = ScrollArea::both()
             .max_width(max_size.x)
-            .max_height(max_size.y)
-            .show_rows(ui, row_height, self.lines.len(), |ui, rows| {
-                ui.set_min_width(width);
-                ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
-                for line in &self.lines[rows] {
-                    ui.label(RichText::new(&self.text[line.clone()]).font(font_id.clone()));
-                }
-            });
+            .max_height(max_size.y);
+        if scroll_to_top {
+            scroll_area = scroll_area.scroll_offset(Vec2::ZERO);
+        }
+        scroll_area.show_rows(ui, row_height, self.lines.len(), |ui, rows| {
+            ui.set_min_width(width);
+            ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+            for line in &self.lines[rows] {
+                ui.label(RichText::new(&self.text[line.clone()]).font(font_id.clone()));
+            }
+        });
     }
 }
 
